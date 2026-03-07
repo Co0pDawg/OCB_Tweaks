@@ -1,6 +1,6 @@
 -- OCB_Tweaks.lua
--- Hooks SCB.Bar to apply per-school bar height overrides and extra
--- X/Y text nudges on the main Opulent Casting Bars bar.
+-- Hooks SCB.Bar to apply per-school bar height overrides and full
+-- per-school text setting overrides on the main Opulent Casting Bars bar.
 
 OCBTweaksDB = OCBTweaksDB or {}
 
@@ -10,6 +10,7 @@ local DB
 local DEFAULTS = {
     schoolBarHeights  = {},  -- [schoolKey] = height override
     schoolTextOffsets = {},  -- [schoolKey] = { nameOffX, nameOffY, timerOffX, timerOffY }
+    schoolTextSettings = {}, -- [schoolKey] = sparse table of text setting overrides
 }
 
 -- ---------------------------------------------------------------------------
@@ -18,7 +19,7 @@ local DEFAULTS = {
 
 local function InitDB()
     DB = OCBTweaksDB
-    for k, v in pairs(DEFAULTS) do
+    for k in pairs(DEFAULTS) do
         if DB[k] == nil then
             DB[k] = {}
         end
@@ -31,6 +32,15 @@ local function GetOffsets(schoolKey)
         DB.schoolTextOffsets[schoolKey] = { nameOffX=0, nameOffY=0, timerOffX=0, timerOffY=0 }
     end
     return DB.schoolTextOffsets[schoolKey]
+end
+
+-- Returns the text-settings override sub-table for a school, creating it if needed.
+-- All keys are optional (nil = use global OCB setting).
+local function GetSettings(schoolKey)
+    if not DB.schoolTextSettings[schoolKey] then
+        DB.schoolTextSettings[schoolKey] = {}
+    end
+    return DB.schoolTextSettings[schoolKey]
 end
 
 local function ShiftFontString(fs, dx, dy)
@@ -46,16 +56,21 @@ end
 -- Public API
 -- ---------------------------------------------------------------------------
 
--- Re-apply text positions after changing DB offset values.
+-- Re-apply text positions after changing DB values.
 function OCBTweaks.Apply()
     if SCB and SCB.Bar and SCB.Bar.ApplyTextPrefs then
         SCB.Bar:ApplyTextPrefs()
     end
 end
 
--- Return current offsets for schoolKey (read-only, all keys guaranteed present).
+-- Return current offsets for schoolKey (all keys guaranteed present).
 function OCBTweaks.GetSchoolOffsets(schoolKey)
     return GetOffsets(schoolKey)
+end
+
+-- Return the text-settings override table for schoolKey (sparse, nil = use global).
+function OCBTweaks.GetSchoolSettings(schoolKey)
+    return GetSettings(schoolKey)
 end
 
 -- Resize the bar to the override height for schoolKey, or the OCB global height.
@@ -92,6 +107,12 @@ function OCBTweaks.ResetTextOffsets(schoolKey)
     OCBTweaks.Apply()
 end
 
+-- Clear all text setting overrides for a school and re-apply.
+function OCBTweaks.ResetTextSettings(schoolKey)
+    DB.schoolTextSettings[schoolKey] = {}
+    OCBTweaks.Apply()
+end
+
 -- Clear the height override for schoolKey (or all schools when nil).
 function OCBTweaks.ResetSchoolHeight(schoolKey)
     if schoolKey then
@@ -110,11 +131,30 @@ end
 -- ---------------------------------------------------------------------------
 
 local function InstallHooks()
-    -- Text offset nudge: runs after ApplyTextPrefs repositions everything.
+    -- Full per-school text settings + offset nudge hook.
+    -- Temporarily patches SCB.Config.db so ApplyTextPrefs reads per-school
+    -- overrides without needing to duplicate the rendering logic here.
     local origApply = SCB.Bar.ApplyTextPrefs
     SCB.Bar.ApplyTextPrefs = function(self)
+        local sk       = self.currentSchoolKey or "neutral"
+        local settings = GetSettings(sk)
+        local liveDB   = SCB.Config.db
+
+        -- Stash original values for any keys we are overriding, then patch.
+        local stash = {}
+        for k, v in pairs(settings) do
+            stash[k] = liveDB[k]
+            liveDB[k] = v
+        end
+
         origApply(self)
-        local sk  = self.currentSchoolKey or "neutral"
+
+        -- Restore originals so global settings are preserved.
+        for k in pairs(stash) do
+            liveDB[k] = stash[k]
+        end
+
+        -- Apply X/Y nudges on top of whatever ApplyTextPrefs just set.
         local off = GetOffsets(sk)
         ShiftFontString(self.spellNameText, off.nameOffX,  off.nameOffY)
         ShiftFontString(self.castTimerText, off.timerOffX, off.timerOffY)
